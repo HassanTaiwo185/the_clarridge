@@ -39,6 +39,7 @@ class Article(models.Model):
 
     pdf_file = models.FileField(
         upload_to='articles/pdfs/',
+        max_length=500,
         storage=RawMediaCloudinaryStorage(),
         validators=[FileExtensionValidator(allowed_extensions=['pdf'])],
     )
@@ -51,6 +52,15 @@ class Article(models.Model):
         auto_now_add=True,
         help_text="Automatically set when the article is uploaded to the platform.",
     )
+
+    cover_image = models.ImageField(
+        upload_to='articles/covers/',
+        max_length=500,
+        null=True,
+        blank=True,
+        help_text="Optional thumbnail shown on the public articles listing.",
+    )
+
 
     class Meta:
         ordering = ['-date_posted']

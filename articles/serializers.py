@@ -4,8 +4,10 @@ from django.contrib.auth.models import User
 from .models import Article
 
 
-from rest_framework import serializers
-from .models import Article
+
+
+
+
 
 
 class ArticleSerializer(serializers.ModelSerializer):
@@ -15,7 +17,7 @@ class ArticleSerializer(serializers.ModelSerializer):
         model = Article
         fields = [
             'id', 'title', 'slug', 'author_name', 'institution', 'page_count',
-            'summary', 'pdf_file', 'date_written', 'date_posted',
+            'summary', 'pdf_file', 'cover_image', 'date_written', 'date_posted',
             'uploaded_by', 'uploaded_by_username',
         ]
         read_only_fields = ['id', 'slug', 'date_posted', 'uploaded_by']
