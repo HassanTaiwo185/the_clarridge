@@ -10,7 +10,7 @@ from .permissions import IsOwnerOrSuperUserOrReadOnly
 
 
 class ObservatoryPostListCreateView(generics.ListCreateAPIView):
-    queryset = ObservatoryPost.objects.all()
+    queryset = ObservatoryPost.objects.select_related('posted_by')
     serializer_class = ObservatoryPostSerializer
 
     def get_permissions(self):

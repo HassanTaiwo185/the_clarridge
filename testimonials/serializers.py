@@ -13,6 +13,7 @@ class TestimonialSerializer(serializers.ModelSerializer):
 
 class TestimonialCreateSerializer(serializers.ModelSerializer):
     """Public-facing: excludes `status`, always defaults to pending."""
+    content = serializers.CharField(max_length=5000)
 
     class Meta:
         model = Testimonial

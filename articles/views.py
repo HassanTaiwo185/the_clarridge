@@ -11,7 +11,7 @@ class ArticleListCreateView(generics.ListCreateAPIView):
     GET: list all articles — open to everyone (AllowAny).
     POST: create a new article — must be authenticated.
     """
-    queryset = Article.objects.all()
+    queryset = Article.objects.select_related('uploaded_by')
     serializer_class = ArticleSerializer
 
     def get_permissions(self):

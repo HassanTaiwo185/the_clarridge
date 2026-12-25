@@ -318,3 +318,28 @@ class TestimonialPermissionTests(APITestCase):
         self.assertEqual(
             Testimonial.objects.filter(programme="Internship Placement").count(), 2
         )
+
+# ---------------------------------------------------------
+# Hardening: rate limit and length limit on public submissions
+# ---------------------------------------------------------
+
+from django.core.cache import caches
+from django.test import override_settings
+
+
+class TestimonialSubmissionHardeningTests(APITestCase):
+    def setUp(self):
+        self.url = reverse('testimonial-list-create')
+        self.payload = {"submitted_by": "Ada", "programme": "IGNITE", "content": "Great programme."}
+
+    @override_settings(AUTH_THROTTLE_ENABLED=True)
+    def test_public_submissions_are_rate_limited(self):
+        caches["throttle"].clear()
+        codes = [self.client.post(self.url, self.payload, format='json').status_code for _ in range(6)]
+        self.assertEqual(codes[:5], [status.HTTP_201_CREATED] * 5)
+        self.assertEqual(codes[5], status.HTTP_429_TOO_MANY_REQUESTS)
+
+    def test_overlong_testimonial_rejected(self):
+        response = self.client.post(self.url, {**self.payload, "content": "x" * 5001}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("content", response.data)

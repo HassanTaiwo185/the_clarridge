@@ -1,20 +1,25 @@
 from common.email import send_transactional_email
 from django.conf import settings
+from django.utils.html import escape
 from rest_framework import generics, status
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from users.throttles import AuthRateThrottle
 from .serializers import ContactMessageSerializer
 
 
 class ContactMessageView(generics.CreateAPIView):
     serializer_class = ContactMessageSerializer
     permission_classes = [AllowAny]
+    throttle_classes = [AuthRateThrottle]
+    throttle_scope = 'contact'
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        data = serializer.validated_data
+        # Escape visitor input so it can't inject links or markup into the email
+        data = {key: escape(value) for key, value in serializer.validated_data.items()}
 
         html_content = f"""
         <div style="font-family: -apple-system, Arial, sans-serif; max-width: 500px; margin: 0 auto;">
@@ -34,16 +39,16 @@ class ContactMessageView(generics.CreateAPIView):
 
         sent = send_transactional_email(
             settings.CONTACT_FORM_RECIPIENT,
-            f"[Contact Form] {data['subject']}",
+            f"[Contact Form] {serializer.validated_data['subject']}",
             html_content,
-            reply_to_email=data['email'],
-            reply_to_name=data['name'],
+            reply_to_email=serializer.validated_data['email'],
+            reply_to_name=serializer.validated_data['name'],
         )
 
         if not sent:
             return Response(
                 {'error': 'Unable to send your message. Please try again later.'},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
         return Response(

@@ -8,6 +8,7 @@ from .serializers import (
     PublicTestimonialSerializer,
 )
 from .permissions import IsAdminOrSuperUserForManagement
+from users.throttles import AuthRateThrottle
 
 
 class TestimonialListCreateView(generics.ListCreateAPIView):
@@ -17,6 +18,13 @@ class TestimonialListCreateView(generics.ListCreateAPIView):
     """
     queryset = Testimonial.objects.all()
     permission_classes = [IsAdminOrSuperUserForManagement]
+    throttle_classes = [AuthRateThrottle]
+
+    def get_throttles(self):
+        if self.request.method == 'POST':
+            self.throttle_scope = 'testimonial_submit'
+            return super().get_throttles()
+        return []
 
     def get_serializer_class(self):
         if self.request.method == 'POST':

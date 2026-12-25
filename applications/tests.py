@@ -360,3 +360,61 @@ class ApplicationPermissionTests(APITestCase):
         response = self.client.get(self.list_url, **auth_headers(self.staff_user))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(len(response.data), 2)
+
+# ---------------------------------------------------------
+# Hardening: real-PDF check and rate limit on the public form
+# (no files reach storage: every request here fails validation first)
+# ---------------------------------------------------------
+
+from django.core.cache import caches
+from django.test import override_settings
+
+
+class ApplicationSubmissionHardeningTests(APITestCase):
+    def setUp(self):
+        self.list_url = reverse('application-list-create')
+
+    def _payload(self, **files):
+        return {
+            "full_name": "John New Applicant",
+            "email": "john.new@example.com",
+            "phone_number": "+2348099999999",
+            "date_of_birth": "1999-01-01",
+            **files,
+        }
+
+    def test_fake_pdf_rejected(self):
+        disguised = SimpleUploadedFile("cv.pdf", b"<html><script>alert(1)</script>", content_type="application/pdf")
+        response = self.client.post(self.list_url, self._payload(
+            cv_transcript=disguised,
+            statement_of_purpose=make_fake_pdf("sop.pdf"),
+            passport_photo=make_fake_image(),
+        ), format='multipart')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("cv_transcript", response.data)
+        self.assertEqual(Application.objects.count(), 0)
+
+    def test_fake_statement_of_purpose_rejected(self):
+        response = self.client.post(self.list_url, self._payload(
+            statement_of_purpose=SimpleUploadedFile("sop.pdf", b"MZ\x90\x00 not a pdf"),
+        ), format='multipart')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("statement_of_purpose", response.data)
+
+    @override_settings(AUTH_THROTTLE_ENABLED=True)
+    def test_public_submissions_are_rate_limited(self):
+        caches["throttle"].clear()
+        codes = [self.client.post(self.list_url, {}, format='multipart').status_code for _ in range(11)]
+        self.assertEqual(codes[:10], [status.HTTP_400_BAD_REQUEST] * 10)
+        self.assertEqual(codes[10], status.HTTP_429_TOO_MANY_REQUESTS)
+
+    @override_settings(AUTH_THROTTLE_ENABLED=True)
+    def test_admin_listing_is_not_rate_limited(self):
+        caches["throttle"].clear()
+        admin = User.objects.create_user(
+            username="staff2@example.com", email="staff2@example.com",
+            password="StaffPass123!", is_active=True, is_staff=True,
+        )
+        headers = auth_headers(admin)
+        codes = {self.client.get(self.list_url, **headers).status_code for _ in range(15)}
+        self.assertEqual(codes, {status.HTTP_200_OK})

@@ -11,7 +11,9 @@ from users.otp import (
     stash_password_reset_otp,
     get_password_reset_otp,
     clear_password_reset_otp,
+    MAX_OTP_ATTEMPTS,
 )
+import json
 
 TEST_CACHES = {
     "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}
@@ -661,3 +663,230 @@ class LogoutViewTests(APITestCase):
         response2 = self.client.post(refresh_url, {"refresh": str(second_refresh)}, format='json')
         self.assertEqual(response2.status_code, status.HTTP_200_OK)  # second session still valid
 
+
+
+# ---------------------------------------------------------
+# Auth hardening: password storage, OTP brute force, email case,
+# enumeration, password strength, outages, rate limits
+# ---------------------------------------------------------
+
+from unittest import mock
+
+from django.core.cache import caches
+
+
+@override_settings(CACHES=TEST_CACHES, EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class AuthHardeningTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+        self.register_url = reverse('register')
+        self.verify_url = reverse('verify-email')
+        self.login_url = reverse('login')
+        self.forgot_url = reverse('forgot-password')
+        self.reset_url = reverse('reset-password')
+
+    def _register(self, **overrides):
+        payload = {**VALID_REGISTER_PAYLOAD, **overrides}
+        return self.client.post(self.register_url, payload, format='json')
+
+    def _make_active_user(self, email="jane@example.com", password="StrongPass123!"):
+        user = User.objects.create_user(username=email, email=email, password=password, is_active=True)
+        Profile.objects.create(user=user, phone_number="+2348012345678", date_of_birth="1995-04-12")
+        return user
+
+    # ---------- plaintext password never stored ----------
+
+    def test_pending_registration_holds_hash_not_plaintext_password(self):
+        self._register()
+        pending = get_pending_registration("jane@example.com")
+        self.assertNotIn("password", pending["data"])
+        self.assertNotIn("StrongPass123!", json.dumps(pending))
+        self.assertTrue(pending["data"]["password_hash"].startswith(("pbkdf2_", "argon2", "bcrypt")))
+
+    def test_verified_user_can_log_in_with_original_password(self):
+        self._register()
+        otp = get_pending_registration("jane@example.com")["otp"]
+        self.client.post(self.verify_url, {"email": "jane@example.com", "otp": otp}, format='json')
+        user = User.objects.get(email="jane@example.com")
+        user.is_active = True
+        user.save()
+        response = self.client.post(
+            self.login_url, {"username": "jane@example.com", "password": "StrongPass123!"}, format='json'
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    # ---------- OTP brute force ----------
+
+    def test_registration_code_discarded_after_max_wrong_attempts(self):
+        self._register()
+        real_otp = get_pending_registration("jane@example.com")["otp"]
+        wrong = "000000" if real_otp != "000000" else "111111"
+        for _ in range(MAX_OTP_ATTEMPTS):
+            response = self.client.post(self.verify_url, {"email": "jane@example.com", "otp": wrong}, format='json')
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("Too many incorrect attempts", str(response.data))
+        # even the right code no longer works
+        response = self.client.post(self.verify_url, {"email": "jane@example.com", "otp": real_otp}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(User.objects.filter(email="jane@example.com").exists())
+
+    def test_wrong_code_reports_remaining_attempts(self):
+        self._register()
+        real_otp = get_pending_registration("jane@example.com")["otp"]
+        wrong = "000000" if real_otp != "000000" else "111111"
+        response = self.client.post(self.verify_url, {"email": "jane@example.com", "otp": wrong}, format='json')
+        self.assertIn(f"{MAX_OTP_ATTEMPTS - 1} attempts left", str(response.data))
+
+    def test_reset_code_discarded_after_max_wrong_attempts(self):
+        user = self._make_active_user()
+        self.client.post(self.forgot_url, {"email": "jane@example.com"}, format='json')
+        real_otp = get_password_reset_otp("jane@example.com")
+        wrong = "000000" if real_otp != "000000" else "111111"
+        payload = {"email": "jane@example.com", "otp": wrong,
+                   "new_password": "BrandNew456!", "confirm_password": "BrandNew456!"}
+        for _ in range(MAX_OTP_ATTEMPTS):
+            self.client.post(self.reset_url, payload, format='json')
+        payload["otp"] = real_otp
+        response = self.client.post(self.reset_url, payload, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password("StrongPass123!"))
+
+    def test_generated_otp_uses_secrets_module(self):
+        with mock.patch("users.otp.secrets.randbelow", return_value=0) as randbelow:
+            self.assertEqual(generate_otp("a@example.com"), "100000")
+        randbelow.assert_called_once_with(900000)
+
+    # ---------- email case ----------
+
+    def test_login_is_case_insensitive_for_email(self):
+        self._make_active_user()
+        response = self.client.post(
+            self.login_url, {"username": "  Jane@Example.COM ", "password": "StrongPass123!"}, format='json'
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_cannot_register_same_email_with_different_case(self):
+        self._make_active_user()
+        response = self._register(email="JANE@example.com")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("email", response.data)
+
+    def test_registration_stores_email_lowercased(self):
+        self._register(email="Jane@Example.com")
+        otp = get_pending_registration("jane@example.com")["otp"]
+        self.client.post(self.verify_url, {"email": "JANE@example.com", "otp": otp}, format='json')
+        self.assertTrue(User.objects.filter(email="jane@example.com", username="jane@example.com").exists())
+
+    def test_login_works_when_username_differs_from_email(self):
+        # e.g. the default superuser, created with DJANGO_SUPERUSER_USERNAME
+        user = User.objects.create_user(
+            username="admin", email="boss@example.com", password="StrongPass123!", is_active=True
+        )
+        Profile.objects.create(user=user, phone_number="0", date_of_birth="2000-01-01")
+        response = self.client.post(
+            self.login_url, {"username": "boss@example.com", "password": "StrongPass123!"}, format='json'
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    # ---------- no account enumeration ----------
+
+    def test_forgot_password_unknown_email_looks_like_success(self):
+        response = self.client.post(self.forgot_url, {"email": "ghost@example.com"}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertIsNone(get_password_reset_otp("ghost@example.com"))
+
+    def test_forgot_password_known_email_sends_code(self):
+        self._make_active_user()
+        response = self.client.post(self.forgot_url, {"email": "Jane@example.com"}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(mail.outbox), 1)
+
+    # ---------- password strength ----------
+
+    def test_weak_password_rejected_at_registration(self):
+        response = self._register(password="12345678", confirm_password="12345678")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("password", response.data)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_password_too_similar_to_email_rejected(self):
+        response = self._register(
+            email="janedoesmith@example.com", password="janedoesmith", confirm_password="janedoesmith"
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_weak_password_rejected_on_reset(self):
+        self._make_active_user()
+        self.client.post(self.forgot_url, {"email": "jane@example.com"}, format='json')
+        otp = get_password_reset_otp("jane@example.com")
+        response = self.client.post(self.reset_url, {
+            "email": "jane@example.com", "otp": otp,
+            "new_password": "password", "confirm_password": "password",
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("new_password", response.data)
+
+    # ---------- outages become clean errors ----------
+
+    def test_cache_outage_on_register_returns_503_not_500(self):
+        with mock.patch("users.otp.cache.set", side_effect=ConnectionError("redis down")):
+            response = self._register()
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("temporarily unavailable", str(response.data))
+
+    def test_email_failure_on_register_returns_503_and_clears_pending(self):
+        with mock.patch("users.otp.send_transactional_email", return_value=False):
+            response = self._register()
+        self.assertEqual(response.status_code, 503)
+        self.assertIsNone(get_pending_registration("jane@example.com"))
+
+    def test_email_helper_never_raises_on_network_error(self):
+        from common.email import send_transactional_email
+        with override_settings(BREVO_API_KEY="fake-key"), \
+                mock.patch("sib_api_v3_sdk.TransactionalEmailsApi.send_transac_email",
+                           side_effect=OSError("network unreachable")):
+            self.assertFalse(send_transactional_email("a@example.com", "s", "<p>x</p>"))
+
+
+@override_settings(CACHES=TEST_CACHES, AUTH_THROTTLE_ENABLED=True)
+class AuthRateLimitTests(APITestCase):
+    def setUp(self):
+        caches["default"].clear()
+        self.login_url = reverse('login')
+
+    def test_login_is_rate_limited(self):
+        payload = {"username": "ghost@example.com", "password": "Whatever123!"}
+        codes = [self.client.post(self.login_url, payload, format='json').status_code for _ in range(11)]
+        self.assertEqual(codes[:10], [status.HTTP_401_UNAUTHORIZED] * 10)
+        self.assertEqual(codes[10], status.HTTP_429_TOO_MANY_REQUESTS)
+
+    def test_forgot_password_is_rate_limited(self):
+        url = reverse('forgot-password')
+        codes = [self.client.post(url, {"email": "ghost@example.com"}, format='json').status_code
+                 for _ in range(6)]
+        self.assertEqual(codes[:5], [status.HTTP_200_OK] * 5)
+        self.assertEqual(codes[5], status.HTTP_429_TOO_MANY_REQUESTS)
+
+
+@override_settings(CACHES=TEST_CACHES, EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class PasswordResetEndsSessionsTests(APITestCase):
+    def test_reset_password_invalidates_existing_refresh_tokens(self):
+        cache.clear()
+        user = User.objects.create_user(
+            username="jane@example.com", email="jane@example.com", password="StrongPass123!", is_active=True
+        )
+        Profile.objects.create(user=user, phone_number="+2348012345678", date_of_birth="1995-04-12")
+        old_refresh = RefreshToken.for_user(user)
+
+        self.client.post(reverse('forgot-password'), {"email": "jane@example.com"}, format='json')
+        otp = get_password_reset_otp("jane@example.com")
+        response = self.client.post(reverse('reset-password'), {
+            "email": "jane@example.com", "otp": otp,
+            "new_password": "BrandNew456!", "confirm_password": "BrandNew456!",
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        response = self.client.post(reverse('login-refresh'), {"refresh": str(old_refresh)}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)

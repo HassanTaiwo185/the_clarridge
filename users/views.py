@@ -5,6 +5,7 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 
 from .models import Profile
 from .permissions import IsSuperUser
+from .throttles import AuthRateThrottle
 from .serializers import (
     RegisterSerializer,
     VerifyEmailSerializer,
@@ -28,6 +29,8 @@ from .serializers import CustomTokenObtainPairSerializer
 
 class CustomTokenObtainPairView(TokenObtainPairView):
     serializer_class = CustomTokenObtainPairSerializer
+    throttle_classes = [AuthRateThrottle]
+    throttle_scope = 'login'
 
 
 # ---------------------------------------------------------
@@ -37,6 +40,8 @@ class CustomTokenObtainPairView(TokenObtainPairView):
 class RegisterView(generics.CreateAPIView):
     serializer_class = RegisterSerializer
     permission_classes = [AllowAny]
+    throttle_classes = [AuthRateThrottle]
+    throttle_scope = 'register'
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -51,6 +56,8 @@ class RegisterView(generics.CreateAPIView):
 class VerifyEmailView(generics.CreateAPIView):
     serializer_class = VerifyEmailSerializer
     permission_classes = [AllowAny]
+    throttle_classes = [AuthRateThrottle]
+    throttle_scope = 'otp_verify'
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -69,6 +76,8 @@ class VerifyEmailView(generics.CreateAPIView):
 class ForgotPasswordView(generics.CreateAPIView):
     serializer_class = ForgotPasswordSerializer
     permission_classes = [AllowAny]
+    throttle_classes = [AuthRateThrottle]
+    throttle_scope = 'password_reset_request'
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -83,6 +92,8 @@ class ForgotPasswordView(generics.CreateAPIView):
 class ResetPasswordView(generics.CreateAPIView):
     serializer_class = ResetPasswordSerializer
     permission_classes = [AllowAny]
+    throttle_classes = [AuthRateThrottle]
+    throttle_scope = 'otp_verify'
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)

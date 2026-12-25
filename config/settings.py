@@ -31,7 +31,11 @@ SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY")
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get("DJANGO_DEBUG", "False") == "True"
 
-ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",")
+ALLOWED_HOSTS = [h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if h.strip()]
+
+# Optional, comma-separated, e.g. "https://the-clarridge.onrender.com" (needed if Django admin
+# rejects logins with "CSRF verification failed" behind the proxy)
+CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
 
 
 
@@ -110,7 +114,8 @@ DATABASE_URL = os.environ.get("DATABASE_URL")
 
 if DATABASE_URL:
     DATABASES = {
-        'default': dj_database_url.config(default=DATABASE_URL, conn_max_age=600)
+        # conn_health_checks: drop a pooled connection that died (e.g. DB restart) instead of erroring
+        'default': dj_database_url.config(default=DATABASE_URL, conn_max_age=600, conn_health_checks=True)
     }
 else:
     DATABASES = {
@@ -171,7 +176,21 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
     ),
+    # Per-IP limits for public endpoints (see users/throttles.py). A blocked request gets
+    # HTTP 429 with {"detail": "Request was throttled. Expected available in N seconds."}
+    'DEFAULT_THROTTLE_RATES': {
+        'login': '10/min',
+        'register': '10/hour',
+        'otp_verify': '20/hour',
+        'password_reset_request': '5/hour',
+        'contact': '5/hour',
+        'application_submit': '10/hour',
+        'testimonial_submit': '5/hour',
+    },
 }
+
+# Set to False to switch the auth rate limits off (the test suite does this; throttle tests turn it back on)
+AUTH_THROTTLE_ENABLED = True
 
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=30),
@@ -191,7 +210,12 @@ CACHES = {
         "BACKEND": "django_redis.cache.RedisCache",
         "LOCATION": REDIS_URL,
         "OPTIONS": CACHE_OPTIONS,
-    }
+    },
+    # Rate-limit counters stay in process memory so login never depends on Redis being up
+    "throttle": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "auth-throttle",
+    },
 }
 
 EMAIL_BACKEND = os.environ.get("EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend")
@@ -207,6 +231,7 @@ import sys
 if 'test' in sys.argv:
     import tempfile
     MEDIA_ROOT = tempfile.mkdtemp()
+    AUTH_THROTTLE_ENABLED = False
 
 
 CONTACT_FORM_RECIPIENT = os.environ.get("CONTACT_FORM_RECIPIENT")
@@ -229,3 +254,36 @@ STORAGES = {
 }
 
 BREVO_API_KEY = os.environ.get("BREVO_API_KEY")
+
+
+# ---------------------------------------------------------
+# Production hardening (only when DEBUG is off)
+# ---------------------------------------------------------
+if not DEBUG:
+    # Render terminates HTTPS and forwards plain HTTP with this header; trust it so Django
+    # knows requests were secure (correct absolute URLs, secure-only cookies work).
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SESSION_COOKIE_SECURE = True   # Django admin login cookie only sent over HTTPS
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = int(os.environ.get("SECURE_HSTS_SECONDS", 60 * 60 * 24 * 30))  # 30 days
+    SECURE_REFERRER_POLICY = "same-origin"
+
+
+# ---------------------------------------------------------
+# Logging: send errors and tracebacks to stdout so they show in Render's Logs tab.
+# (Django's default only prints them when DEBUG is on, so under gunicorn they'd vanish.)
+# ---------------------------------------------------------
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "simple": {"format": "[{levelname}] {name}: {message}", "style": "{"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "simple"},
+    },
+    "root": {"handlers": ["console"], "level": os.environ.get("LOG_LEVEL", "INFO")},
+    "loggers": {
+        "django.request": {"handlers": ["console"], "level": "ERROR", "propagate": False},
+    },
+}
