@@ -179,14 +179,18 @@ SIMPLE_JWT = {
 }
 
 
+REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")
+
+CACHE_OPTIONS = {"CLIENT_CLASS": "django_redis.client.DefaultClient"}
+# TLS-only option: needed for rediss:// (e.g. Upstash), rejected by plain redis:// (e.g. Render Key Value)
+if REDIS_URL.startswith("rediss://"):
+    CACHE_OPTIONS["CONNECTION_POOL_KWARGS"] = {"ssl_cert_reqs": None}
+
 CACHES = {
     "default": {
         "BACKEND": "django_redis.cache.RedisCache",
-        "LOCATION": os.environ.get("REDIS_URL", "redis://redis:6379/0"),
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            "CONNECTION_POOL_KWARGS": {"ssl_cert_reqs": None},
-        },
+        "LOCATION": REDIS_URL,
+        "OPTIONS": CACHE_OPTIONS,
     }
 }
 
@@ -207,9 +211,11 @@ if 'test' in sys.argv:
 
 CONTACT_FORM_RECIPIENT = os.environ.get("CONTACT_FORM_RECIPIENT")
 
-CORS_ALLOWED_ORIGINS = os.environ.get(
-    "CORS_ALLOWED_ORIGINS"
-).split(",")
+CORS_ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+]
 
 MEDIA_URL = '/media/'
 
