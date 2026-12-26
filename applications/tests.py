@@ -392,6 +392,10 @@ class ApplicationSubmissionHardeningTests(APITestCase):
         ), format='multipart')
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("cv_transcript", response.data)
+        message = str(response.data["cv_transcript"][0])
+        self.assertIn("CV / transcript", message)
+        self.assertIn("cv.pdf", message)
+        self.assertNotIn("statement_of_purpose", response.data)  # the real PDF is not flagged
         self.assertEqual(Application.objects.count(), 0)
 
     def test_fake_statement_of_purpose_rejected(self):
@@ -400,6 +404,7 @@ class ApplicationSubmissionHardeningTests(APITestCase):
         ), format='multipart')
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("statement_of_purpose", response.data)
+        self.assertIn("statement of purpose", str(response.data["statement_of_purpose"][0]))
 
     @override_settings(AUTH_THROTTLE_ENABLED=True)
     def test_public_submissions_are_rate_limited(self):
