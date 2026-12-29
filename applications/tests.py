@@ -458,3 +458,26 @@ class ReportingFieldTests(APITestCase):
             "passport_photo": make_fake_image(),
         }
         self.assertIn("cgpa", self._errors(**payload, cgpa="4.5", cgpa_scale="4.0"))
+
+
+class ReportTests(APITestCase):
+    def setUp(self):
+        for i, (uni, cgpa) in enumerate([("unilag", "4.6/5.0"), ("University of Lagos", "3.5"), ("=HACK()", "x")]):
+            Application.objects.create(full_name=f"A{i}", email=f"{i}@x.com", phone_number="+234",
+                                       date_of_birth="2000-01-01", university=uni, cgpa=cgpa)
+        self.boss = User.objects.create_user("boss", password="x", is_superuser=True, is_staff=True)
+
+    def test_only_superuser(self):
+        staff = User.objects.create_user("staff", password="x", is_staff=True)
+        self.client.force_authenticate(staff)
+        for name in ("application-report", "application-report-export"):
+            self.assertEqual(self.client.get(reverse(name)).status_code, 403)
+
+    def test_cleaning_filters_and_exports(self):
+        self.client.force_authenticate(self.boss)
+        data = self.client.get(reverse("application-report"), {"university": "University of Lagos"}).data
+        self.assertEqual((data["total"], data["cgpa"]["average"]), (2, 4.05))
+        url = reverse("application-report-export")
+        text = self.client.get(url).content.decode("utf-8-sig")
+        self.assertIn("'+234", text)
+        self.assertEqual(self.client.get(url, {"type": "xlsx"}).content[:2], b"PK")

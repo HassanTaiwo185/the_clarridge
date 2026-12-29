@@ -26,3 +26,4 @@ whitenoise
 sib-api-v3-sdk
 cloudinary
 django-cloudinary-storage
+openpyxl==3.1.5
