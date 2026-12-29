@@ -35,7 +35,7 @@ class Application(models.Model):
     # Reporting fields (blank on applications received before they were added)
     programme = models.ForeignKey(
         'programmes.Programme', null=True, blank=True,
-        on_delete=models.SET_NULL,  # keep history if a programme is deleted
+        on_delete=models.PROTECT,  # a programme with applications can't be deleted: keeps history
         related_name='applications',
     )
     track = models.CharField(max_length=20, choices=Track.choices, blank=True)

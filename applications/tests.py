@@ -481,3 +481,19 @@ class ReportTests(APITestCase):
         text = self.client.get(url).content.decode("utf-8-sig")
         self.assertIn("'+234", text)
         self.assertEqual(self.client.get(url, {"type": "xlsx"}).content[:2], b"PK")
+
+
+class ProgrammeHistoryTests(APITestCase):
+    def test_programme_with_applications_cannot_be_deleted(self):
+        programme = Programme.objects.create(name="COMPASS", status="completed")
+        application = Application.objects.create(full_name="A", email="a@x.com", phone_number="1",
+                                                 date_of_birth="2000-01-01")
+        admin = User.objects.create_user("boss2", password="x", is_superuser=True, is_staff=True)
+        self.client.force_authenticate(admin)
+        # an admin can link an old application, even to a completed programme
+        response = self.client.patch(reverse("application-detail", args=[application.pk]),
+                                     {"programme": programme.pk}, format="json")
+        self.assertEqual(response.status_code, 200)
+        response = self.client.delete(f"/api/programmes/{programme.slug}/")
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(Programme.objects.filter(pk=programme.pk).exists())

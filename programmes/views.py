@@ -1,4 +1,6 @@
+from django.db.models import ProtectedError
 from rest_framework import generics
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 
 from .models import Programme
@@ -21,3 +23,10 @@ class ProgrammeDetailView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = ProgrammeSerializer
     lookup_field = 'slug'
     permission_classes = [IsAdminOrSuperUserOrReadOnly]
+
+    def perform_destroy(self, instance):
+        try:
+            instance.delete()
+        except ProtectedError:
+            raise ValidationError({"detail": "This programme has applications, so it can't be deleted. "
+                                             "Mark it as Completed instead."})
