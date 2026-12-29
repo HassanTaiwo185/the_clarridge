@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from .geo import zone_for
+from programmes.models import Programme
 from .models import Application
 
 
@@ -51,6 +52,13 @@ def require_real_pdf(upload, label):
 
 class ApplicationCreateSerializer(serializers.ModelSerializer):
     """Public-facing: excludes status so applicants can't set their own status."""
+
+    # No programme, no application (the model stays nullable so old records remain valid)
+    programme = serializers.PrimaryKeyRelatedField(
+        queryset=Programme.objects.all(),
+        error_messages={'required': 'Choose the programme you are applying to.',
+                        'null': 'Choose the programme you are applying to.'},
+    )
 
     def validate_programme(self, value):
         if value is not None and value.status != 'open':

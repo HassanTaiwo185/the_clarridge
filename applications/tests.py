@@ -451,6 +451,7 @@ class ReportingFieldTests(APITestCase):
 
     def test_cgpa_rules_apply_when_scale_sent(self):
         payload = {
+            "programme": Programme.objects.create(name="New", status="open").pk,
             "full_name": "A", "email": "a@example.com", "phone_number": "1",
             "date_of_birth": "2000-01-01",
             "statement_of_purpose": make_fake_pdf("s.pdf"),
@@ -497,3 +498,10 @@ class ProgrammeHistoryTests(APITestCase):
         response = self.client.delete(f"/api/programmes/{programme.slug}/")
         self.assertEqual(response.status_code, 400)
         self.assertTrue(Programme.objects.filter(pk=programme.pk).exists())
+
+
+class ProgrammeRequiredTests(APITestCase):
+    def test_application_without_programme_is_rejected(self):
+        serializer = ApplicationCreateSerializer(data={"full_name": "A"})
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("programme", serializer.errors)
