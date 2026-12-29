@@ -423,3 +423,38 @@ class ApplicationSubmissionHardeningTests(APITestCase):
         headers = auth_headers(admin)
         codes = {self.client.get(self.list_url, **headers).status_code for _ in range(15)}
         self.assertEqual(codes, {status.HTTP_200_OK})
+
+
+# ---------------------------------------------------------
+# Reporting fields
+# ---------------------------------------------------------
+
+from applications.geo import STATE_TO_ZONE, zone_for
+from applications.serializers import ApplicationCreateSerializer
+from programmes.models import Programme
+
+
+class ReportingFieldTests(APITestCase):
+    def _errors(self, **data):
+        serializer = ApplicationCreateSerializer(data=data)
+        serializer.is_valid()
+        return serializer.errors
+
+    def test_every_state_has_one_zone(self):
+        self.assertEqual(len(STATE_TO_ZONE), 37)
+        self.assertEqual(zone_for("Nigeria", "Lagos"), "South West")
+        self.assertEqual(zone_for("Ghana", "Lagos"), "")
+
+    def test_closed_programme_rejected(self):
+        closed = Programme.objects.create(name="Old", status="completed")
+        self.assertIn("programme", self._errors(programme=closed.pk))
+
+    def test_cgpa_rules_apply_when_scale_sent(self):
+        payload = {
+            "full_name": "A", "email": "a@example.com", "phone_number": "1",
+            "date_of_birth": "2000-01-01",
+            "statement_of_purpose": make_fake_pdf("s.pdf"),
+            "cv_transcript": make_fake_pdf("c.pdf"),
+            "passport_photo": make_fake_image(),
+        }
+        self.assertIn("cgpa", self._errors(**payload, cgpa="4.5", cgpa_scale="4.0"))

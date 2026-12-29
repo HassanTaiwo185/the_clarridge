@@ -3,6 +3,8 @@ from django.core.validators import FileExtensionValidator
 from django.db import models
 from cloudinary_storage.storage import RawMediaCloudinaryStorage
 
+from .geo import zone_for
+
 
 
 def validate_file_size(value):
@@ -16,6 +18,31 @@ class Application(models.Model):
         PENDING = 'pending', 'Pending'
         SHORTLISTED = 'shortlisted', 'Shortlisted'
         APPROVED = 'approved', 'Approved'
+
+    class Track(models.TextChoices):
+        FINANCE = 'finance', 'Finance'
+        TECHNOLOGY = 'technology', 'Technology'
+        LAW = 'law', 'Law'
+
+    class AcademicStatus(models.TextChoices):
+        UNDERGRADUATE = 'undergraduate', 'Undergraduate'
+        GRADUATE = 'graduate', 'Graduate'
+
+    class CgpaScale(models.TextChoices):
+        FIVE = '5.0', '5.0'
+        FOUR = '4.0', '4.0'
+
+    # Reporting fields (blank on applications received before they were added)
+    programme = models.ForeignKey(
+        'programmes.Programme', null=True, blank=True,
+        on_delete=models.SET_NULL,  # keep history if a programme is deleted
+        related_name='applications',
+    )
+    track = models.CharField(max_length=20, choices=Track.choices, blank=True)
+    country = models.CharField(max_length=100, blank=True)
+    state = models.CharField(max_length=100, blank=True)
+    academic_status = models.CharField(max_length=20, choices=AcademicStatus.choices, blank=True)
+    cgpa_scale = models.CharField(max_length=3, choices=CgpaScale.choices, blank=True)
 
     # Personal Information
     full_name = models.CharField(max_length=255)
@@ -69,6 +96,10 @@ class Application(models.Model):
 
     class Meta:
         ordering = ['-date_applied']
+
+    @property
+    def geopolitical_zone(self):
+        return zone_for(self.country, self.state)
 
     def __str__(self):
         return f"{self.full_name} ({self.status})"

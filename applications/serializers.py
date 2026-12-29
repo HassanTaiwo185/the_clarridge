@@ -1,12 +1,22 @@
 from rest_framework import serializers
+from .geo import zone_for
 from .models import Application
 
 
 class ApplicationSerializer(serializers.ModelSerializer):
+    geopolitical_zone = serializers.ReadOnlyField()
+
     class Meta:
         model = Application
         fields = [
             'id',
+            'geopolitical_zone',
+            'programme',
+            'track',
+            'country',
+            'state',
+            'academic_status',
+            'cgpa_scale',
             'full_name',
             'email',
             'phone_number',
@@ -42,6 +52,26 @@ def require_real_pdf(upload, label):
 class ApplicationCreateSerializer(serializers.ModelSerializer):
     """Public-facing: excludes status so applicants can't set their own status."""
 
+    def validate_programme(self, value):
+        if value is not None and value.status != 'open':
+            raise serializers.ValidationError('Applications for this programme are not open.')
+        return value
+
+    def validate(self, attrs):
+        # Only checked when a scale is sent, so an older copy of the website can still submit
+        scale = attrs.get('cgpa_scale')
+        if scale:
+            try:
+                cgpa = float(attrs.get('cgpa', '').strip())
+            except ValueError:
+                raise serializers.ValidationError({'cgpa': 'Enter your CGPA as a number, e.g. 4.25.'})
+            if not 0 <= cgpa <= float(scale):
+                raise serializers.ValidationError({'cgpa': f'CGPA must be between 0 and {scale}.'})
+            attrs['cgpa'] = f'{cgpa:.2f}'
+        if attrs.get('country') == 'Nigeria' and attrs.get('state') and not zone_for('Nigeria', attrs['state']):
+            raise serializers.ValidationError({'state': 'Choose a state from the list.'})
+        return attrs
+
     def validate_statement_of_purpose(self, value):
         return require_real_pdf(value, 'statement of purpose')
 
@@ -51,6 +81,12 @@ class ApplicationCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Application
         fields = [
+            'programme',
+            'track',
+            'country',
+            'state',
+            'academic_status',
+            'cgpa_scale',
             'full_name',
             'email',
             'phone_number',
