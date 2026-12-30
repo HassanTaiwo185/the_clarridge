@@ -426,62 +426,11 @@ class ApplicationSubmissionHardeningTests(APITestCase):
 
 
 # ---------------------------------------------------------
-# Reporting fields
+# Programme link, and the server matching the public form
 # ---------------------------------------------------------
 
-from applications.geo import STATE_TO_ZONE, zone_for
 from applications.serializers import ApplicationCreateSerializer
 from programmes.models import Programme
-
-
-class ReportingFieldTests(APITestCase):
-    def _errors(self, **data):
-        serializer = ApplicationCreateSerializer(data=data)
-        serializer.is_valid()
-        return serializer.errors
-
-    def test_every_state_has_one_zone(self):
-        self.assertEqual(len(STATE_TO_ZONE), 37)
-        self.assertEqual(zone_for("Nigeria", "Lagos"), "South West")
-        self.assertEqual(zone_for("Ghana", "Lagos"), "")
-
-    def test_closed_programme_rejected(self):
-        closed = Programme.objects.create(name="Old", status="completed")
-        self.assertIn("programme", self._errors(programme=closed.pk))
-
-    def test_cgpa_rules_apply_when_scale_sent(self):
-        payload = {
-            "programme": Programme.objects.create(name="New", status="open").pk,
-            "full_name": "A", "email": "a@example.com", "phone_number": "1",
-            "date_of_birth": "2000-01-01",
-            "statement_of_purpose": make_fake_pdf("s.pdf"),
-            "cv_transcript": make_fake_pdf("c.pdf"),
-            "passport_photo": make_fake_image(),
-        }
-        self.assertIn("cgpa", self._errors(**payload, cgpa="4.5", cgpa_scale="4.0"))
-
-
-class ReportTests(APITestCase):
-    def setUp(self):
-        for i, (uni, cgpa) in enumerate([("unilag", "4.6/5.0"), ("University of Lagos", "3.5"), ("=HACK()", "x")]):
-            Application.objects.create(full_name=f"A{i}", email=f"{i}@x.com", phone_number="+234",
-                                       date_of_birth="2000-01-01", university=uni, cgpa=cgpa)
-        self.boss = User.objects.create_user("boss", password="x", is_superuser=True, is_staff=True)
-
-    def test_only_superuser(self):
-        staff = User.objects.create_user("staff", password="x", is_staff=True)
-        self.client.force_authenticate(staff)
-        for name in ("application-report", "application-report-export"):
-            self.assertEqual(self.client.get(reverse(name)).status_code, 403)
-
-    def test_cleaning_filters_and_exports(self):
-        self.client.force_authenticate(self.boss)
-        data = self.client.get(reverse("application-report"), {"university": "University of Lagos"}).data
-        self.assertEqual((data["total"], data["cgpa"]["average"]), (2, 4.05))
-        url = reverse("application-report-export")
-        text = self.client.get(url).content.decode("utf-8-sig")
-        self.assertIn("'+234", text)
-        self.assertEqual(self.client.get(url, {"type": "xlsx"}).content[:2], b"PK")
 
 
 class ProgrammeHistoryTests(APITestCase):
@@ -500,8 +449,26 @@ class ProgrammeHistoryTests(APITestCase):
         self.assertTrue(Programme.objects.filter(pk=programme.pk).exists())
 
 
-class ProgrammeRequiredTests(APITestCase):
-    def test_application_without_programme_is_rejected(self):
-        serializer = ApplicationCreateSerializer(data={"full_name": "A"})
+class FormContractTests(APITestCase):
+    """Keep these field names in step with the data.append() calls in the website's Apply.jsx."""
+
+    def _form(self):
+        return {
+            "programme": Programme.objects.create(name="New", status="open").pk,
+            "full_name": "A", "email": "a@example.com", "phone_number": "+2348012345678",
+            "date_of_birth": "2000-01-01", "university": "Unilag", "level": "300",
+            "cgpa": "4.5/5.0", "course_of_study": "Law",
+            "statement_of_purpose": make_fake_pdf("s.pdf"),
+            "cv_transcript": make_fake_pdf("c.pdf"),
+            "passport_photo": make_fake_image(),
+        }
+
+    def test_exactly_what_the_form_sends_is_accepted(self):
+        serializer = ApplicationCreateSerializer(data=self._form())
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        self.assertEqual(set(serializer.validated_data), set(serializer.fields))
+
+    def test_every_form_field_is_required(self):
+        serializer = ApplicationCreateSerializer(data={})
         self.assertFalse(serializer.is_valid())
-        self.assertIn("programme", serializer.errors)
+        self.assertEqual(set(serializer.errors), set(serializer.fields))
